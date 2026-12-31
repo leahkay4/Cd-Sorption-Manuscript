@@ -1,0 +1,780 @@
+---
+title: "Cd Sorption FINAL"
+author: "Leah Kocian"
+date: "2026-12-31"
+output: html_document
+---
+
+```{r Libraries}
+packages = c("ggplot2","corrplot","Hmisc","PerformanceAnalytics","FactoMineR",
+             "factoextra","randomForest","caret","magrittr","tidyr","sf","dplyr",
+             "readxl","writexl","ggthemes","ggpubr","tmap","ggpmisc",
+             "units","ggpubr","raster","terra","tidycensus","tidyverse","tigris",
+             "ggiraph","patchwork","scales","mapdeck","geosphere","GGally","geodata",
+             "tidygeocoder","ggmap","tmaptools","eks","purrr","broom","stringr","paletteer","viridis","ncdf4","openxlsx","lubridate","raster")
+
+for(p in packages){
+  if(!require(p, character.only = T)){
+    install.packages(p)}
+  library(p, character.only = T)}
+```
+
+```{r Plot theme}
+# Personal plot theme. Change if desired.
+my_theme <- function(base_size = 14) {
+  ggplot2::theme(
+    text = element_text(size = base_size),
+    panel.background = element_rect(fill = "white"),
+    panel.grid = element_blank(),
+    panel.border = element_rect(color = "black", fill = NA, size = 1),
+    plot.margin = ggplot2::margin(t = 20, r = 20, b = 20, l = 20),
+    axis.ticks = element_line(color = "black"),
+    axis.line = element_blank())}
+
+my_colors <- c(
+  "cornflowerblue",  
+  "darkolivegreen", 
+  "darkorange2", 
+  "aquamarine3", 
+  "blueviolet",
+  "darkkhaki",
+  "darksalmon",
+  "brown4",   #8
+  "darkgoldenrod1",
+  "chocolate3",
+  "darkgreen",
+  "deeppink3")
+```
+
+```{r HYDRUS simulation results path setting}
+# Path to locate where I stored the HYDRUS simulation runs. Change to your own. 
+hydrus_dir <- file.path("~/Library/CloudStorage/GoogleDrive-leahkay4@tamu.edu/My Drive/School/1. Notibility/1. Lets Get This PhD/Dissertation/6. Papers/[Paper 2] Cd Sorption/Data Analysis/HYDRUS SIMS V3")
+```
+
+```{r Plot General Cd Trends}
+# Personal file path again. Change to where your files are stored. 
+Cd_data_raw <- suppressWarnings(
+  read_excel("~/Library/CloudStorage/GoogleDrive-leahkay4@tamu.edu/My Drive/School/1. Notibility/1. Lets Get This PhD/Dissertation/6. Papers/[Paper 2] Cd Sorption/Data Analysis/Public Dataset Cd Sorption Paper FINAL.xlsx",
+    sheet = "Main Data Sheet"))
+
+## Prepare data for analysis and plotting
+garden_order <- c("H7","H4","H6","D4","D6","D3","S2","S1","S4")
+
+Cd_data_filtered <- Cd_data_raw %>%
+  dplyr::filter(Loc_ID %in% garden_order) %>%
+  dplyr::mutate(Loc_ID = factor(Loc_ID, levels = garden_order))
+
+garden_counts <- Cd_data_filtered %>%
+  dplyr::group_by(City, Loc_ID) %>%
+  dplyr::summarise(
+    n_rows    = dplyr::n(),                   
+    n_with_Cd = sum(!is.na(`Cd (ppm)`)),    
+    .groups = "drop")
+
+garden_counts
+
+## Plot boxplots of Cd concentration at each garden with health thresholds
+ggplot(Cd_data_filtered, aes(x=Loc_ID, y=`Cd (ppm)`, fill=City)) +
+  geom_boxplot(alpha=0.7, outlier.shape=NA, linewidth=0.8) +
+  geom_jitter(width=0.2, size=4, alpha=0.8, color="#9791F1") + 
+  geom_hline(yintercept=0.38,color="darkblue",linetype="dashed",linewidth=1) +
+  my_theme(base_size = 25) +
+  ylim(0, 2) +
+  theme(legend.position = "none") +
+  scale_fill_manual(values = my_colors) + 
+  labs(x="", y="Cd Concentration (ppm)")
+
+## Summary Tables
+Cd_summary <- Cd_data_filtered %>%
+  dplyr::summarise(
+    mean_Cd     = mean(`Cd (ppm)`, na.rm = TRUE),
+    sd_Cd       = sd(`Cd (ppm)`, na.rm = TRUE),
+    min_Cd      = min(`Cd (ppm)`, na.rm = TRUE),
+    max_Cd      = max(`Cd (ppm)`, na.rm = TRUE),
+    n_Cd_EPA_GW_SSL   = sum(`Cd (ppm)` > 0.38, na.rm = TRUE),
+    n_total           = sum(!is.na(`Cd (ppm)`)))
+
+Cd_garden_summary <- Cd_data_filtered %>%
+  dplyr::group_by(Loc_ID) %>%
+  dplyr::summarise(
+    mean_Cd = mean(`Cd (ppm)`, na.rm = TRUE),
+    sd_Cd   = sd(`Cd (ppm)`, na.rm = TRUE),
+    min_Cd  = min(`Cd (ppm)`, na.rm = TRUE),
+    max_Cd  = max(`Cd (ppm)`, na.rm = TRUE),
+    n_Cd_EPA_GW_SSL = sum(`Cd (ppm)` > 0.38, na.rm = TRUE),
+    n_total = sum(!is.na(`Cd (ppm)`)),
+    .groups = "drop")
+```
+
+```{r Statistics and Percentages}
+## Thresholds (ppm)
+Texas_median <- 1
+EPA_GW_SSL <- 0.38
+
+## Overall percentage of samples above thresholds
+Cd_percent_above <- Cd_data_filtered %>%
+  summarise(
+    n_total = sum(!is.na(`Cd (ppm)`)),
+    pct_above_Texas_median = mean(`Cd (ppm)` > Texas_median, na.rm = TRUE) * 100,
+    pct_above_EPA_GW_SSL = mean(`Cd (ppm)` > EPA_GW_SSL, na.rm = TRUE) * 100)
+Cd_percent_above
+```
+
+#### Climate Change Data
+```{r Import Precip}
+# Personal path link. Change to your own
+climate_data <- read_excel("~/Library/CloudStorage/GoogleDrive-leahkay4@tamu.edu/My Drive/School/1. Notibility/1. Lets Get This PhD/Dissertation/6. Papers/[Paper 2] Cd Sorption/Data Analysis/CMIP6_Texas_Annual_2025_2100_Final.xlsx", sheet="All_cm")
+
+### Dallas
+dallas_climate_data <- climate_data %>%
+  dplyr::filter(County=="Dallas") %>%
+  dplyr::filter(Scenario=="ssp245") %>%
+  dplyr::select(Scenario,Year,Precip_Min_cm,Precip_Mean_cm,Precip_Max_cm) 
+
+dal_precip <- ggplot(dallas_climate_data, aes(x=Year, group=Scenario)) +
+geom_ribbon(aes(ymin=Precip_Min_cm, ymax=Precip_Max_cm, fill=Scenario), alpha=0.2) +
+  geom_line(aes(y=Precip_Mean_cm, color=Scenario), linewidth=1.3) +
+  labs(x="Year", y="Annual \n Precipitation (cm)", fill="Scenario") + 
+  theme_classic() +
+  scale_x_continuous(limits=c(2035,2070), breaks=seq(2035,2070,by=5), expand=c(0,0)) +
+  scale_y_continuous(limits=c(0,250), breaks=seq(0,250, by=50)) +
+  theme(axis.title=element_text(size=30), axis.text=element_text(size=30), 
+        legend.position = "none", plot.margin = ggplot2::margin(20,40,20,20))
+
+dal_precip
+
+### Houston
+houston_climate_data <- climate_data %>%
+  dplyr::filter(County=="Harris") %>%
+  dplyr::filter(Scenario=="ssp245") %>%
+  dplyr::select(Scenario,Year,Precip_Min_cm,AET_Min_cm,Precip_Mean_cm,AET_Mean_cm,Precip_Max_cm,AET_Max_cm) %>%
+  dplyr::group_by(Scenario) %>%
+  dplyr::mutate(AET_change = AET_Mean_cm - AET_Mean_cm[Year == 2025]) %>%
+  dplyr::ungroup()
+
+hou_precip <- ggplot(houston_climate_data, aes(x=Year, group=Scenario)) +
+geom_ribbon(aes(ymin=Precip_Min_cm, ymax=Precip_Max_cm, fill=Scenario), alpha=0.2) +
+  geom_line(aes(y=Precip_Mean_cm, color=Scenario), linewidth=1.3) +
+  labs(x="Year", y="Annual \n Precipitation (cm)", fill="Scenario") + 
+  theme_classic() +
+  scale_x_continuous(limits=c(2035,2070), breaks=seq(2035,2070,by=5), expand=c(0,0)) +
+  scale_y_continuous(limits=c(0,250), breaks=seq(0,250, by=50)) +
+  theme(axis.title=element_text(size=30), axis.text=element_text(size=30),
+    legend.position = "none", plot.margin = ggplot2::margin(20,40,20,20))
+
+hou_precip
+
+### San Antonio
+SanAn_climate_data <- climate_data %>%
+  dplyr::filter(County=="Bexar") %>%
+  dplyr::filter(Scenario=="ssp245") %>%
+  dplyr::select(Scenario,Year,Precip_Min_cm,AET_Min_cm,Precip_Mean_cm,AET_Mean_cm,Precip_Max_cm,AET_Max_cm) %>%
+  dplyr::group_by(Scenario) %>%
+  dplyr::mutate(AET_change = AET_Mean_cm - AET_Mean_cm[Year == 2025]) %>%
+  dplyr::ungroup()
+
+sanan_precip <- ggplot(SanAn_climate_data, aes(x=Year, group=Scenario)) +
+geom_ribbon(aes(ymin=Precip_Min_cm, ymax=Precip_Max_cm, fill=Scenario), alpha=0.2) +
+  geom_line(aes(y=Precip_Mean_cm, color=Scenario), linewidth=1.3) +
+  labs(x="Year", y="Annual \n Precipitation (cm)", fill="Scenario") + 
+  theme_classic() +
+  scale_x_continuous(limits=c(2035,2070), breaks=seq(2035,2070,by=5), expand=c(0,0)) +
+  scale_y_continuous(limits=c(0,250), breaks=seq(0,250, by=50)) +
+  theme(axis.title=element_text(size=30), axis.text=element_text(size=30),
+    legend.position = "none", plot.margin = ggplot2::margin(20,40,20,20))
+
+sanan_precip
+```
+
+#### HYDRUS Modeling
+```{r Import Cd Data - Same Initial Cd}
+# Importing the output files from HYDRUS runs. Keep in mind the path and naming conventions of files. Change for your own. 
+import_sims <- function(name) {
+  parts   <- strsplit(name, "_")[[1]]
+  garden  <- parts[1]
+  ssp     <- parts[2]
+  p_code  <- parts[3]
+  version <- parts[4]
+  precipitation <- dplyr::recode(p_code, "1" = "Min", "2" = "Mean", "3" = "Max")
+
+  dz <- switch(version,
+               "VA" = 30 / 100,   # Grid for Freundlich runs
+               "VB" = 30 / 30,    # Grid for Langmuir runs
+               stop("Unknown version: ", version))
+
+  file <- file.path(hydrus_dir, name, "Obs_Node.out")
+  if (!file.exists(file)) stop("File not found: ", file)
+  lines <- readLines(file)
+
+  node_line <- lines[grepl("Node\\(", lines)][1]
+  node_ids  <- as.integer(regmatches(node_line, gregexpr("\\d+", node_line))[[1]])
+
+  data_lines <- lines[grepl("^\\s*[0-9]", lines)]
+  dat <- read.table(text = data_lines, header = FALSE, fill = TRUE)
+
+  if (ncol(dat) != 1 + 4 * length(node_ids)) {
+    stop(name, ": ", ncol(dat), " columns but ", length(node_ids), " nodes")}
+  names(dat) <- c("time", paste(rep(c("h", "theta", "flux", "conc"), times = length(node_ids)), rep(node_ids, each = 4), sep = "_"))
+
+  dat %>% distinct(time, .keep_all = TRUE) %>%
+    dplyr::select(time, starts_with("conc_"), starts_with("theta_")) %>%
+    pivot_longer(cols = -time, names_to = c(".value", "node_id"), names_sep = "_") %>%
+    mutate(node_id       = as.integer(node_id),
+           depth_cm      = round((node_id - 1) * dz, 1),
+           node          = paste0(depth_cm, " cm"), 
+           garden        = garden,
+           ssp           = ssp,
+           precipitation = precipitation,
+           version       = version,
+           simulation    = name) %>%
+    dplyr::select(time, garden, ssp, precipitation, version, node, depth_cm, concentration = conc, theta, simulation) %>%
+    mutate(concentration = concentration * 1e6)}
+
+sim_names <- c(
+  # Houston
+  "H6_SSP2_1_VA","H6_SSP2_2_VA","H6_SSP2_3_VA",
+  "H4_SSP2_1_VA","H4_SSP2_2_VA","H4_SSP2_3_VA",
+  "H7_SSP2_1_VA","H7_SSP2_2_VA","H7_SSP2_3_VA",
+
+  # San Antonio
+  "S2_SSP2_1_VA","S2_SSP2_2_VA","S2_SSP2_3_VA",
+  "S1_SSP2_1_VA","S1_SSP2_2_VA","S1_SSP2_3_VA",
+  "S4_SSP2_1_VA","S4_SSP2_2_VA","S4_SSP2_3_VA",
+  
+  # Dallas
+  "D3_SSP2_1_VA","D3_SSP2_2_VA","D3_SSP2_3_VA",
+  "D6_SSP2_1_VA","D6_SSP2_2_VA","D6_SSP2_3_VA",
+  "D4_SSP2_1_VA","D4_SSP2_2_VA","D4_SSP2_3_VA")
+
+all_SSP <- purrr::map_dfr(sim_names, import_sims)
+
+Sens_analysis <- c(
+  "H6_SSP2_2_VB", "H4_SSP2_2_VB", "H7_SSP2_2_VB",
+  "S2_SSP2_2_VB", "S1_SSP2_2_VB", "S4_SSP2_2_VB",
+  "D3_SSP2_2_VB", "D6_SSP2_2_VB", "D4_SSP2_2_VB")
+
+sensitivity_analysis <- map_dfr(Sens_analysis, import_sims)
+```
+
+```{r Prep city plots}
+# Garden names 
+garden_sets <- list(Houston = c("H7", "H4", "H6"), SanAntonio = c("S2", "S1", "S4"), Dallas = c("D3", "D4", "D6"))
+
+city_depths <- c(0, 0.3, 0.6, 0.9, 1.2) #Set by me in HYDRUS
+
+fig_theme <- function() {
+  my_theme() +
+    theme(
+      axis.title = element_text(size = 25),
+      axis.text  = element_text(size = 25, color = "black"),
+      axis.title.y = element_text(margin = ggplot2::margin(r = 10)),
+      axis.title.x = element_text(margin = ggplot2::margin(t = 10)),
+      legend.position = "bottom",
+      legend.title = element_text(size = 20, face = "bold"),
+      legend.text  = element_text(size = 20),
+      panel.spacing.x = unit(2.0, "lines"),
+      panel.spacing.y = unit(1.5, "lines"),
+      panel.grid.minor = element_blank(),
+      strip.background = element_blank(),
+      strip.text = element_text(face = "bold", size = 20))}
+
+plot_porewater_time <- function(gardens, depths = city_depths) {
+  dat <- all_SSP %>%
+    dplyr::filter(garden %in% gardens, depth_cm %in% depths, ssp == "SSP2") %>%
+    mutate(HYDRUS_day = floor(time) + 1,
+           garden = factor(garden, levels = gardens),
+           node   = factor(node, levels = paste0(depths, " cm"))) %>%
+    group_by(ssp, node, HYDRUS_day, garden) %>%
+    summarise(Cd_min  = min(concentration,  na.rm = TRUE),
+              Cd_max  = max(concentration,  na.rm = TRUE),
+              Cd_mean = mean(concentration, na.rm = TRUE),
+              .groups = "drop")
+
+  ggplot(dat, aes(x = HYDRUS_day, y = Cd_mean, color = node, group = node)) +
+    geom_ribbon(aes(ymin = Cd_min, ymax = Cd_max, fill = node), alpha = 0.4, color = NA) +
+    geom_line(linewidth = 1.2) +
+    labs(x = "Time (years)",
+         y = "Pore-Water Cadmium (\u00b5g/L)",
+         color = "Depth", fill = "Depth", title = "") +
+    my_theme() +
+    scale_x_continuous(limits = c(10, 45), breaks = seq(10, 45, by = 10), expand = c(0, 0)) +
+    theme(
+      axis.title = element_text(size = 30),
+      axis.text  = element_text(size = 30, color = "black"),
+      axis.title.y = element_text(margin = ggplot2::margin(r = 10)),
+      axis.title.x = element_text(margin = ggplot2::margin(t = 10)),
+      legend.position = "bottom",
+      legend.title = element_text(size = 25, face = "bold"),
+      legend.text  = element_text(size = 25),
+      panel.spacing.x = unit(2.0, "lines"),
+      panel.spacing.y = unit(1.5, "lines"),
+      panel.grid.major.y = element_line(colour = "grey90", linewidth = 1),
+      panel.grid.minor = element_blank(),
+      strip.background = element_blank(),
+      strip.text = element_text(face = "bold", size = 25)) +
+    facet_grid(~garden, scales = "free")}
+
+read_selector <- function(run_dir) {
+  sel   <- readLines(file.path(run_dir, "SELECTOR.IN"))
+  i_rho <- grep("Bulk.d.", sel, fixed = TRUE)[1] + 1
+  i_ks  <- grep("^\\s*Ks\\s+Nu\\s+Beta", sel)[1] + 1
+  rho <- as.numeric(strsplit(trimws(sel[i_rho]), "\\s+")[[1]][1])
+  ksb <- as.numeric(strsplit(trimws(sel[i_ks]),  "\\s+")[[1]])
+  list(rho = rho, Ks = ksb[1], beta = ksb[3])}
+
+## HYDRUS writes zeros in the Sorb column, so sorbed Cd comes from the Freundlich isotherm S = Ks * c^beta (c in mg/cm3, S in mg/g). Total soil Cd (mg/kg) = (theta*c + rho*S) / rho * 1000
+import_profiles <- function(name) {
+  parts   <- strsplit(name, "_")[[1]]
+  run_dir <- file.path(hydrus_dir, name)
+  p     <- read_selector(run_dir)
+  lines <- readLines(file.path(run_dir, "Nod_Inf.out"))
+  t_idx <- grep("^\\s*Time:\\s+[0-9.]+\\s*$", lines)
+  t_val <- as.numeric(sub(".*Time:\\s+", "", lines[t_idx]))
+  ends  <- c(t_idx[-1], length(lines) + 1) - 1
+
+  purrr::map2_dfr(t_idx, seq_along(t_idx), function(start, k) {
+    blk  <- lines[start:ends[k]]
+    rows <- blk[grepl("^\\s+[0-9]+\\s+-?[0-9.]+\\s+-?[0-9.]+", blk)]
+    d    <- read.table(text = rows, header = FALSE)
+    data.frame(time = t_val[k], depth = -d$V2, theta = d$V4, conc = d$V12)}) %>%
+    mutate(sorbed_mg_g   = p$Ks * pmax(conc, 0)^p$beta,
+           aqueous_ug_L  = conc * 1e6,
+           total_mg_kg   = (theta * conc + p$rho * sorbed_mg_g) / p$rho * 1000,
+           garden        = parts[1],
+           precipitation = dplyr::recode(parts[3], "1" = "Min", "2" = "Mean", "3" = "Max"),
+           simulation    = name)}
+
+profiles <- purrr::map_dfr(sim_names, import_profiles) 
+
+profile_times <- c(0, 11, 21, 31, 41, 46)
+
+profile_data <- function(gardens) {
+  profiles %>%
+    dplyr::filter(garden %in% gardens, time %in% profile_times) %>%
+    dplyr::group_by(garden, time, depth) %>%
+    dplyr::summarise(tot_min  = min(total_mg_kg),  tot_max = max(total_mg_kg),
+                     tot_mean = mean(total_mg_kg),
+                     aq_min   = min(aqueous_ug_L), aq_max  = max(aqueous_ug_L),
+                     aq_mean  = mean(aqueous_ug_L), .groups = "drop") %>%
+    mutate(garden = factor(garden, levels = gardens),
+           time   = factor(time, levels = profile_times)) %>%
+    arrange(garden, time, depth)}
+
+profile_layers <- function(p, max_depth, step) {
+  p +
+    scale_y_reverse(limits = c(max_depth, 0), breaks = seq(0, max_depth, by = step), expand = c(0, 0)) +
+    scale_color_viridis_d(option = "D", end = 0.9, direction = -1) +
+    scale_fill_viridis_d(option = "D", end = 0.9, direction = -1) +
+    labs(y = "Depth (cm)", color = "Time (years)", fill = "Time (years)") +
+    fig_theme() +
+    theme(panel.grid.major.x = element_line(colour = "grey90", linewidth = 1),
+          panel.spacing.y = unit(3, "lines"),
+          strip.text.y = element_text(face = "bold", size = 25, angle = 0)) +
+    guides(color = guide_legend(nrow = 1), fill = guide_legend(nrow = 1)) +
+    facet_grid(garden ~ .)}
+
+get_legend <- function(p) {
+  g <- ggplotGrob(p + theme(legend.position = "bottom"))
+  nm <- sapply(g$grobs, function(x) x$name)
+  i  <- c(which(nm == "guide-box-bottom"), grep("guide-box", nm))[1]
+  g$grobs[[i]]}
+
+plot_profiles <- function(gardens) {
+  dat <- profile_data(gardens)
+  top <- dplyr::filter(dat, depth <= 2.1) 
+
+  p_total <- profile_layers(
+    ggplot(dat, aes(y = depth, color = time, fill = time, group = time)) +
+      geom_ribbon(aes(xmin = tot_min, xmax = tot_max), orientation = "y",
+                  alpha = 0.3, color = NA) +
+      geom_path(aes(x = tot_mean), linewidth = 1.2) +
+      scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05))) +
+      labs(x = "Total Soil Cd (mg/kg)\n0-30 cm"),
+    max_depth = 30, step = 5) +
+    theme(strip.text.y = element_blank())
+
+  p_top <- profile_layers(
+    ggplot(top, aes(y = depth, color = time, fill = time, group = time)) +
+      geom_ribbon(aes(xmin = tot_min, xmax = tot_max), orientation = "y",
+                  alpha = 0.3, color = NA) +
+      geom_path(aes(x = tot_mean), linewidth = 1.2) +
+      scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05))) +
+      labs(x = "Total Soil Cd (mg/kg)\nTop 2 cm"),
+    max_depth = 2.1, step = 0.5) +
+    theme(axis.title.y = element_blank(), strip.text.y = element_blank())
+
+  p_aq <- profile_layers(
+    ggplot(dat, aes(y = depth, color = time, fill = time, group = time)) +
+      geom_ribbon(aes(xmin = aq_min, xmax = aq_max), orientation = "y",
+                  alpha = 0.3, color = NA) +
+      geom_path(aes(x = aq_mean), linewidth = 1.2) +
+      scale_x_log10(limits = c(1e-5, 1), breaks = 10^c(-5, -3, -1),
+                    labels = scales::label_log()) +
+      labs(x = "Pore-Water Cd (\u00b5g/L)\n0-30 cm"),
+    max_depth = 30, step = 5) +
+    theme(axis.title.y = element_blank(), strip.text.y = element_blank())
+
+  p_aq_top <- profile_layers(
+    ggplot(top, aes(y = depth, color = time, fill = time, group = time)) +
+      geom_ribbon(aes(xmin = aq_min, xmax = aq_max), orientation = "y",
+                  alpha = 0.3, color = NA) +
+      geom_path(aes(x = aq_mean), linewidth = 1.2) +
+      scale_x_log10(limits = c(1e-5, 1), breaks = 10^c(-5, -3, -1),
+                    labels = scales::label_log()) +
+      labs(x = "Pore-Water Cd (\u00b5g/L)\nTop 2 cm"),
+    max_depth = 2.1, step = 0.5) +
+    theme(axis.title.y = element_blank())
+
+  shared_legend <- get_legend(p_aq_top)
+  nolegend <- function(p) p + theme(legend.position = "none")
+
+  grid::grobTree(
+    grid::rectGrob(gp = grid::gpar(fill = "white", col = NA)),
+    gridExtra::arrangeGrob(
+      gridExtra::arrangeGrob(nolegend(p_total), nolegend(p_top),
+                             nolegend(p_aq), nolegend(p_aq_top), ncol = 4),
+      shared_legend, ncol = 1, heights = c(12, 1)))}
+```
+
+```{r Dallas, fig.width = 22, fig.height = 14}
+plot_Dallas     <- plot_porewater_time(garden_sets$Dallas)
+profiles_Dallas <- plot_profiles(garden_sets$Dallas)
+
+plot_Dallas
+grid::grid.newpage(); grid::grid.draw(profiles_Dallas)
+```
+
+```{r Houston, fig.width = 22, fig.height = 14}
+plot_Houston     <- plot_porewater_time(garden_sets$Houston)
+profiles_Houston <- plot_profiles(garden_sets$Houston)
+
+plot_Houston
+grid::grid.newpage(); grid::grid.draw(profiles_Houston)
+```
+
+```{r San Antonio, fig.width = 22, fig.height = 14}
+plot_SanAn     <- plot_porewater_time(garden_sets$SanAntonio)
+profiles_SanAn <- plot_profiles(garden_sets$SanAntonio)
+
+plot_SanAn
+grid::grid.newpage(); grid::grid.draw(profiles_SanAn)
+```
+
+##### Sensitivity Analysis
+
+```{r Sensitivity Analysis}
+# Used Linear sorption to simulate relatively higher mobility of Cd in HYDRUS simulations. HYDRUS runs are in same folder, I named them with VB. 
+garden_levels <- c("D3","D4","D6","H7","H4","H6","S2","S1","S4")  
+
+node_levels <- c("5 cm", "7 cm", "9 cm", "11 cm", "13 cm", "15 cm", "30 cm")
+
+Sens_plot <- sensitivity_analysis %>%
+  filter(node %in% node_levels, ssp == "SSP2") %>%
+  mutate(HYDRUS_day = floor(time) + 1,
+         garden = factor(garden, levels = garden_levels),
+         node   = factor(node, levels = node_levels)) %>%
+  group_by(ssp, node, HYDRUS_day, garden) %>%
+  summarise(Cd_min  = min(concentration, na.rm = TRUE),
+            Cd_max  = max(concentration, na.rm = TRUE),
+            Cd_mean = mean(concentration, na.rm = TRUE),
+            .groups = "drop")
+
+table(Sens_plot$garden, useNA = "ifany")
+table(Sens_plot$node,   useNA = "ifany")
+
+# ---- Plot ----
+ggplot(Sens_plot, aes(HYDRUS_day, Cd_mean, colour = node)) +
+  geom_line(linewidth = 1.1) +
+  facet_wrap(~ garden, ncol = 3,scales="free_y") +
+  labs(x = "Time (years)", y = "Cd (µg/L)", colour = "Depth") +
+  theme_bw(base_size = 14) +
+  theme(strip.text   = element_text(size = 13, face = "bold"),
+        legend.title = element_text(size = 13),
+        legend.text  = element_text(size = 12))
+```
+
+##### Mass Check in HYDRUS
+
+```{r Mass check and Cd profiles}
+# Checked mass convservation of the runs for validation
+garden_sets <- list(Houston    = c("H7", "H4", "H6"),
+                    SanAntonio = c("S2", "S1", "S4"),
+                    Dallas     = c("D3", "D4", "D6"))
+
+fig_theme <- function() {
+  my_theme() +
+    theme(
+      axis.title = element_text(size = 25),
+      axis.text  = element_text(size = 25, color = "black"),
+      axis.title.y = element_text(margin = ggplot2::margin(r = 10)),
+      axis.title.x = element_text(margin = ggplot2::margin(t = 10)),
+      legend.position = "bottom",
+      legend.title = element_text(size = 20, face = "bold"),
+      legend.text  = element_text(size = 20),
+      panel.spacing.x = unit(2.0, "lines"),
+      panel.spacing.y = unit(1.5, "lines"),
+      panel.grid.minor = element_blank(),
+      strip.background = element_blank(),
+      strip.text = element_text(face = "bold", size = 20))}
+
+###### Cd stored in the 0-30 cm profile (Balance.out, ConcVol) should equal stored at t = 0 + Cd added at the top + Cd lost at the bottom (cumulative Sum(cvTop) and Sum(cvBot) in solute1.out)
+import_mass <- function(name) {
+  parts   <- strsplit(name, "_")[[1]]
+  run_dir <- file.path(hydrus_dir, name)
+  bal   <- readLines(file.path(run_dir, "Balance.out"))
+  t_bal <- as.numeric(sub(".*\\[T\\]\\s+", "",
+                          bal[grepl("^\\s*Time\\s+\\[T\\]", bal)]))
+  cv    <- as.numeric(sub(".*\\[M/L2\\]\\s+1\\s+(\\S+).*", "\\1",
+                          bal[grepl("^\\s*ConcVol", bal)]))
+  sol  <- readLines(file.path(run_dir, "solute1.out"))
+  sol  <- sol[grepl("^\\s+[0-9.]+\\s+-?[0-9.]+E", sol)]
+  s    <- read.table(text = sol, header = FALSE)[, c(1, 4, 5)]
+  names(s) <- c("time", "sum_top", "sum_bot")
+  idx <- sapply(t_bal, function(t) max(which(s$time <= t + 1e-6)))
+
+  data.frame(time    = t_bal,
+             stored  = cv,                
+             inflow  = s$sum_top[idx],   
+             outflow = s$sum_bot[idx]) %>%
+    mutate(expected      = stored[1] + inflow + outflow,
+           resid_pct     = (stored - expected) / expected * 100,
+           garden        = parts[1],
+           precipitation = dplyr::recode(parts[3], "1" = "Min", "2" = "Mean", "3" = "Max"),
+           simulation    = name)}
+
+mass <- purrr::map_dfr(sim_names, import_mass)
+
+mass_table <- mass %>%
+  dplyr::group_by(simulation, garden, precipitation) %>%
+  dplyr::summarise(ConcVol_0         = first(stored),
+                   added_top         = last(inflow),
+                   leached_bot       = last(outflow),
+                   expected_end      = last(expected),
+                   HYDRUS_end        = last(stored),
+                   resid_pct_end     = last(resid_pct),
+                   max_abs_resid_pct = max(abs(resid_pct)),
+                   .groups = "drop") %>%
+  mutate(status = ifelse(max_abs_resid_pct < 1, "PASS", "CHECK"))
+mass_table
+
+plot_mass_error <- function(gardens) {
+  dat <- mass %>%
+    dplyr::filter(garden %in% gardens) %>%
+    mutate(garden        = factor(garden, levels = gardens),
+           precipitation = factor(precipitation, levels = c("Min", "Mean", "Max")))
+
+  ggplot(dat, aes(x = time, y = resid_pct, color = precipitation,
+                  shape = precipitation, group = precipitation)) +
+    annotate("rect", xmin = -Inf, xmax = Inf, ymin = -1, ymax = 1,
+             fill = "grey85", alpha = 0.5) +
+    geom_hline(yintercept = 0, linetype = "dashed", linewidth = 1) +
+    geom_line(linewidth = 1.2) +
+    geom_point(size = 4, stroke = 1.2) +
+    scale_shape_manual(values = c(Min = 1, Mean = 2, Max = 0)) +
+    scale_color_manual(values = c(Min = "darkorange2", Mean = "cornflowerblue",
+                                  Max = "darkolivegreen")) +
+    scale_x_continuous(limits = c(0, 46), breaks = seq(0, 40, by = 10)) +
+    scale_y_continuous(limits = c(-1, 1), breaks = seq(-1, 1, by = 0.5)) +
+    labs(x = "Time (years)", y = "Mass Balance Error (%)",
+         color = "Precipitation", shape = "Precipitation") +
+    fig_theme() +
+    facet_grid(~garden)}
+
+mass_Houston <- plot_mass_error(garden_sets$Houston)
+mass_SanAn   <- plot_mass_error(garden_sets$SanAntonio)
+mass_Dallas  <- plot_mass_error(garden_sets$Dallas)
+
+mass_Houston
+mass_SanAn
+mass_Dallas
+```
+
+```{r sorbed, and aqueous Cd initial vs. year 46}
+# Calculated the total Cd from HYDRUS outputs which outputs aqueous phase by default
+run_settings <- purrr::map_dfr(sim_names, function(n) {
+  p <- read_selector(file.path(hydrus_dir, n))
+  data.frame(simulation = n, rho = p$rho, Ks = p$Ks, beta = p$beta)}) %>%
+  mutate(Kf = Ks / 1000^beta)          # back to the batch Kf 
+
+sections <- data.frame(section = c("0-10 cm", "10-20 cm", "20-30 cm", "0-30 cm"),
+                       top     = c(0, 10, 20, 0),
+                       bot     = c(10, 20, 30, 30))
+
+sec_int <- function(depth, y, a, b) {             # integral of y over a..b cm
+  x  <- c(a, depth[depth > a & depth < b], b)
+  yy <- approx(depth, y, xout = x, rule = 2)$y
+  sum(diff(x) * (head(yy, -1) + tail(yy, -1)) / 2)}
+
+section_avgs <- profiles %>%
+  dplyr::left_join(run_settings, by = "simulation") %>%
+  dplyr::arrange(simulation, time, depth) %>%
+  dplyr::group_by(simulation, garden, precipitation, time, rho, Ks, Kf, beta) %>%
+  dplyr::group_modify(function(d, key) {
+    purrr::pmap_dfr(sections, function(section, top, bot) {
+      L  <- bot - top
+      aq <- sec_int(d$depth, d$theta * d$conc, top, bot)            # mg/cm2, in water
+      so <- sec_int(d$depth, key$rho * d$sorbed_mg_g, top, bot)     # mg/cm2, on solids
+      w  <- sec_int(d$depth, d$theta, top, bot)                     # cm of water
+      data.frame(section        = section,
+                 total_mg_kg    = (aq + so) / (key$rho * L) * 1000,
+                 aqueous_mg_kg  = aq / (key$rho * L) * 1000,       # dissolved Cd per kg soil
+                 sorbed_mg_kg   = so / (key$rho * L) * 1000,
+                 porewater_ug_L = aq / w * 1e6,                    # mean pore-water conc.
+                 stored_ug_cm2  = (aq + so) * 1000)})}) %>%
+  dplyr::ungroup() %>%
+  mutate(Kd_app_L_kg = sorbed_mg_kg / (porewater_ug_L / 1000),     # sorbed / dissolved
+         section     = factor(section, levels = sections$section))
+
+layer_levels <- c("0-10 cm", "10-20 cm", "20-30 cm")
+
+layer_data <- function(gardens) {
+  section_avgs %>%
+    dplyr::filter(garden %in% gardens, time %in% c(0, 46), section %in% layer_levels) %>%
+    dplyr::group_by(garden, section, time) %>%
+    dplyr::summarise(total = mean(total_mg_kg), sorbed = mean(sorbed_mg_kg), pore = mean(porewater_ug_L), .groups = "drop") %>%
+    mutate(garden  = factor(garden, levels = gardens),
+           section = factor(section, levels = rev(layer_levels)))}
+
+plot_layer_bars <- function(gardens, var, x_lab, lab_fun, free_x = FALSE, xmax = NULL) {
+  dat  <- layer_data(gardens)
+  wide <- dat %>%
+    dplyr::select(garden, section, time, value = dplyr::all_of(var)) %>%
+    tidyr::pivot_wider(names_from = time, values_from = value, names_prefix = "t")
+  bars <- wide %>%
+    mutate(`Initial Cd` = t0, `Added Cd (by year 46)` = pmax(t46 - t0, 0)) %>%
+    tidyr::pivot_longer(c(`Initial Cd`, `Added Cd (by year 46)`), names_to = "component", values_to = "Cd") %>%
+    mutate(component = factor(component, levels = c("Added Cd (by year 46)", "Initial Cd")))
+  labs_dat <- wide %>% mutate(lab = lab_fun(t46 - t0, t0))
+
+  ggplot() +
+    geom_col(data = bars, aes(x = Cd, y = section, fill = component), width = 0.7) +
+    geom_col(data = wide, aes(x = t46, y = section), width = 0.7,
+             fill = NA, color = "black", linetype = "dotted", linewidth = 1) +
+    geom_text(data = labs_dat, aes(x = t46, y = section, label = lab),
+              hjust = -0.15, size = 8) +
+    scale_fill_manual(values = c("Added Cd (by year 46)" = "darkorange2", "Initial Cd" = "grey75")) +
+    scale_x_continuous(limits = c(0, if (is.null(xmax)) NA else xmax),
+                       breaks = function(l) { top <- if (is.null(xmax)) l[2] / 1.6 else xmax
+                                              b <- pretty(c(0, top), n = 5); b[b <= top] },
+                       labels = function(x) format(x, scientific = FALSE, drop0trailing = TRUE, trim = TRUE),
+                       expand = expansion(mult = c(0, if (is.null(xmax)) 0.6 else 0.3))) +
+    labs(x = x_lab, y = "Layer", fill = "") +
+    fig_theme() +
+    theme(panel.grid.major.x = element_line(colour = "grey90", linewidth = 1),
+          panel.spacing.x = unit(3, "lines")) +
+    facet_grid(~garden, scales = if (free_x) "free_x" else "fixed")}
+
+lab_total <- function(added, initial) ifelse(added < 0.01 * initial, "no change",
+                                             paste0("+", formatC(added, format = "f", digits = 3)))
+lab_pore  <- function(added, initial) ifelse(added < 0.01 * initial, "no change",
+                                             paste0("+", trimws(formatC(added, format = "fg", digits = 2))))
+
+plot_layer_pore <- function(gardens, xmax = NULL)
+  plot_layer_bars(gardens, "pore", "Pore-Water Cd (\u00b5g/L)", lab_pore,
+                  free_x = is.null(xmax), xmax = xmax)
+
+all_layers <- layer_data(unlist(garden_sets))
+xmax_sorbed <- ceiling(max(all_layers$sorbed) * 10) / 10        # mg/kg
+xmax_pore   <- ceiling(max(all_layers$pore) * 200) / 200        # ug/L, to the next 0.005
+
+plot_layer_sorbed <- function(gardens, xmax = xmax_sorbed)
+  plot_layer_bars(gardens, "sorbed", "Sorbed Cd (mg/kg soil)", lab_total, xmax = xmax)
+
+plot_layers_sorbed_pore <- function(gardens) {
+  tag <- function(p, lab) p + labs(tag = lab) +
+    theme(legend.position = "bottom", plot.tag = element_text(size = 30, face = "bold"))
+  grid::grobTree(
+    grid::rectGrob(gp = grid::gpar(fill = "white", col = NA)),
+    gridExtra::arrangeGrob(tag(plot_layer_sorbed(gardens), "(a)"),
+                           tag(plot_layer_pore(gardens, xmax_pore), "(b)"), ncol = 1))}
+
+sorbpore_Houston <- plot_layers_sorbed_pore(garden_sets$Houston)
+sorbpore_SanAn   <- plot_layers_sorbed_pore(garden_sets$SanAntonio)
+sorbpore_Dallas  <- plot_layers_sorbed_pore(garden_sets$Dallas)
+
+grid::grid.newpage(); grid::grid.draw(sorbpore_Houston)
+grid::grid.newpage(); grid::grid.draw(sorbpore_SanAn)
+grid::grid.newpage(); grid::grid.draw(sorbpore_Dallas)
+```
+
+```{r bottom flux}
+## Cumulative Cd leaving the 30-cm boundary
+linear_dir   <- hydrus_dir      # folder with the files                 
+linear_names <- paste0(c("H7", "H4", "H6", "S2", "S1", "S4", "D3", "D4", "D6"), "_SSP2_2_VB")
+
+import_bottom_flux <- function(name, dir = hydrus_dir) {
+  parts <- strsplit(name, "_")[[1]]
+  sol <- readLines(file.path(dir, name, "solute1.out"))
+  sol <- sol[grepl("^\\s+[0-9.]+\\s+-?[0-9.]+E", sol)]
+  s   <- read.table(text = sol, header = FALSE, fill = TRUE)
+  data.frame(time          = s$V1,
+             out_ug_cm2    = -s$V5 * 1000,        # mg/cm2 -> ug/cm2
+             garden        = parts[1],
+             precipitation = dplyr::recode(parts[3], "1" = "Min", "2" = "Mean", "3" = "Max"),
+             isotherm      = ifelse(parts[4] == "VB", "Linear", "Freundlich")) %>%
+    dplyr::distinct(time, .keep_all = TRUE)}
+
+bottom_flux <- dplyr::bind_rows(
+  purrr::map_dfr(sim_names, import_bottom_flux),
+  purrr::map_dfr(linear_names, import_bottom_flux, dir = linear_dir))
+
+## Loss as ppm (mg/kg) of the 30-cm profile. Divide the mass lost per cm2 by the soil mass per cm2 (bulk density x 30 cm). ug/cm2 / (g/cm3 * cm) = ug/g = mg/kg = ppm
+garden_rho <- run_settings %>%
+  dplyr::mutate(garden = sub("_.*", "", simulation)) %>%
+  dplyr::distinct(garden, rho)
+bottom_flux <- bottom_flux %>%
+  dplyr::left_join(garden_rho, by = "garden") %>%
+  dplyr::mutate(out_ppm = out_ug_cm2 / (rho * 30))
+
+## Totals at year 46 
+bottom_flux %>%
+  dplyr::group_by(isotherm, garden, precipitation) %>%
+  dplyr::summarise(out_46 = max(out_ug_cm2), ppm_46 = max(out_ppm), .groups = "drop") %>%
+  dplyr::group_by(isotherm) %>%
+  dplyr::summarise(min_ug_cm2 = min(out_46), max_ug_cm2 = max(out_46),
+                   min_ppm = min(ppm_46), max_ppm = max(ppm_46))
+
+plot_bottom_flux <- function(gardens) {
+  ## The three precipitation runs print at different times, so put each on a common time grid before taking the range
+  grid_t <- seq(0, 46, by = 0.1)
+  fr <- bottom_flux %>%
+    dplyr::filter(isotherm == "Freundlich", garden %in% gardens) %>%
+    dplyr::group_by(garden, precipitation) %>%
+    dplyr::reframe(year = grid_t, out = approx(time, out_ug_cm2, xout = grid_t, rule = 2)$y) %>%
+    dplyr::group_by(garden, year) %>%
+    dplyr::summarise(lo = min(out), hi = max(out),
+                     mid = out[precipitation == "Mean"], .groups = "drop") %>%
+    mutate(isotherm = "Freundlich")
+  li <- bottom_flux %>%
+    dplyr::filter(isotherm == "Linear", garden %in% gardens) %>%
+    transmute(garden, year = time, lo = NA, hi = NA, mid = out_ug_cm2, isotherm)
+  dat <- dplyr::bind_rows(fr, li) %>%
+    dplyr::filter(mid > 0) %>%
+    mutate(garden = factor(garden, levels = gardens))
+
+  ggplot(dat, aes(year, mid, color = isotherm, linetype = isotherm)) +
+    geom_ribbon(data = dplyr::filter(dat, isotherm == "Freundlich"),
+                aes(ymin = pmax(lo, 1e-6), ymax = hi, fill = isotherm),
+                alpha = 0.3, color = NA, show.legend = FALSE) +
+    geom_line(linewidth = 1.2) +
+    scale_color_manual(values = c("Freundlich" = "cornflowerblue", "Linear" = "darkorange2")) +
+    scale_fill_manual(values  = c("Freundlich" = "cornflowerblue")) +
+    scale_linetype_manual(values = c("Freundlich" = "solid", "Linear" = "dashed")) +
+    scale_y_log10(breaks = 10^(-4:1), labels = scales::label_log()) +
+    coord_cartesian(ylim = c(1e-4, 10)) +
+    scale_x_continuous(limits = c(0, 46), breaks = seq(0, 40, by = 10)) +
+    labs(x = "Time (years)",
+         y = expression("Cumulative Dissolved Cd Drained (" * mu * "g/cm"^2 * ")"),
+         color = "Sorption", linetype = "Sorption") +
+    fig_theme() +
+    theme(panel.grid.major.y = element_line(colour = "grey90", linewidth = 1)) +
+    facet_grid(~garden)}
+
+flux_Houston <- plot_bottom_flux(garden_sets$Houston)
+flux_SanAn   <- plot_bottom_flux(garden_sets$SanAntonio)
+flux_Dallas  <- plot_bottom_flux(garden_sets$Dallas)
+
+flux_Houston
+flux_SanAn
+flux_Dallas
+```
